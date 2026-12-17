@@ -1,0 +1,73 @@
+name: 盘中 KDJ 金叉监控
+
+on:
+  schedule:
+    # 台股盘中：台北 09:00-13:45 = UTC 01:00-05:45
+    - cron: '*/10 1-5 * * 1-5'
+    # 美股盘中：纽约 09:30-16:15（含夏令/冬令时）≈ UTC 13:30-21:15
+    - cron: '*/10 13-21 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      report:
+        description: '无论是否有金叉都发送贪婪指数/买卖建议快照邮件'
+        required: false
+        default: true
+        type: boolean
+      force:
+        description: '忽略交易时段过滤（休市时测试用）'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: intraday-kdj-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    environment: STOCK_LIST
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # 跨次运行保存已通知的金叉，避免同一根 K 棒重复发信
+      - name: Restore alert state
+        uses: actions/cache/restore@v5
+        with:
+          path: data/intraday_kdj_state.json
+          key: intraday-kdj-state-${{ github.run_id }}
+          restore-keys: intraday-kdj-state-
+
+      - name: Run watcher
+        env:
+          STOCK_LIST_CONFIG: ${{ vars.STOCK_LIST || secrets.STOCK_LIST }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_SENDER_NAME: ${{ secrets.EMAIL_SENDER_NAME }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_RECEIVERS: ${{ secrets.EMAIL_RECEIVERS }}
+          INTRADAY_FLAGS: >-
+            ${{ github.event.inputs.report == 'true' && '--report' || '' }}
+            ${{ github.event.inputs.force == 'true' && '--force' || '' }}
+        run: |
+          if [ -n "${STOCK_LIST_CONFIG:-}" ]; then
+            export STOCK_LIST="$STOCK_LIST_CONFIG"
+          fi
+          mkdir -p data
+          [ -f data/intraday_kdj_state.json ] || echo '{}' > data/intraday_kdj_state.json
+          python -m src.services.intraday_kdj_watch --once $INTRADAY_FLAGS
+
+      - name: Save alert state
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: data/intraday_kdj_state.json
+          key: intraday-kdj-state-${{ github.run_id }}
